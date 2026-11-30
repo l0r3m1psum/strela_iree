@@ -14,10 +14,12 @@ iree_cc_library(
   HDRS
     "Passes.h"
   SRCS
+    "AssignPynqDevicesPass.cpp"
     "AssignTopologyPass.cpp"
     "ConvertLinalgToStrelaPass.cpp"
     "ConvertToStrelaABIPass.cpp"
     "LinkExecutablesPass.cpp"
+    "PinBatchToOnePass.cpp"
     "StrelaOverlapLastTilePass.cpp"
     "StrelaSelectLoweringStrategyPass.cpp"
     "StrelaWidenOperandsPass.cpp"
@@ -31,14 +33,17 @@ iree_cc_library(
     iree::..::..::compiler::src::estela::defs
     iree::..::..::compiler::src::estela::StrelaIR::IR
     iree::..::..::compiler::src::estela::Utils::Utils
+    iree::compiler::Codegen::Dialect::CPU::IR::IREECPUDialect
     iree::compiler::Codegen::Dialect::Codegen::IR::IREECodegenDialect
     iree::compiler::Codegen::Utils
+    iree::compiler::Dialect::Encoding::IR
     iree::compiler::Dialect::Flow::IR
     iree::compiler::Dialect::HAL::IR
     iree::compiler::Dialect::Stream::IR
     iree::compiler::Dialect::TensorExt::IR
     iree::compiler::Dialect::Util::IR
     iree::compiler::Utils
+    iree::compiler::plugins::target::LLVMCPU::LLVMTargetOptions
     MLIRAffineDialect
     MLIRArithDialect
     MLIRArithUtils
@@ -52,6 +57,7 @@ iree_cc_library(
     MLIRSCFDialect
     MLIRSupport
     MLIRTensorDialect
+    MLIRTosaTransforms
     MLIRTransformUtils
     MLIRTransforms
   PUBLIC

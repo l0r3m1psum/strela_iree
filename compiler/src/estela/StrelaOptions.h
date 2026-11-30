@@ -13,6 +13,11 @@ struct EstelaOptions {
   unsigned maxColumnWords = 0xFFFF / sizeof(uint32_t);
   // multiplier.sv multiplies the low DATA_WIDTH / 2 bits of each operand.
   unsigned multiplierWidth = 16;
+  // Compile for the PYNQ board: its ARM cores and STRELA as the devices
+  // (AssignPynqDevicesPass).
+  bool pynqArchParams = false;
+  // Pin the dynamic batch of a TOSA model to 1 (PinBatchToOnePass).
+  bool pinBatchToOne = false;
 
   // Defined in PluginRegistration.cpp, next to IREE_DEFINE_COMPILER_OPTION_FLAGS.
   void bindOptions(iree_compiler::OptionsBinder &binder);

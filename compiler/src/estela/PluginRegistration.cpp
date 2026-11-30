@@ -12,6 +12,7 @@
 #include "mlir/Pass/PassManager.h"
 #include "mlir/Transforms/Passes.h"
 
+
 #include "estela/StrelaOptions.h"
 #include "estela/StrelaIR/StrelaDialect.h"
 #include "estela/StrelaTarget.h"
@@ -43,6 +44,16 @@ EstelaOptions::bindOptions(OptionsBinder &binder) {
                    "contraction is offloaded only if its operands are proven "
                    "to fit.")
   );
+  binder.opt<bool>(
+    "iree-strela-pynq-arch-params", pynqArchParams, llvm::cl::cat(category),
+    llvm::cl::desc("Compile for the PYNQ board with the flags for its CPU and "
+      "the STRELA device.")
+  );
+  binder.opt<bool>(
+    "iree-strela-pin-batch-to-one", pinBatchToOne, llvm::cl::cat(category),
+    llvm::cl::desc("Pin the dynamic batch of a TOSA model's inputs to 1, and "
+                   "with it every shape that follows from them.")
+  );
 }
 
 namespace {
@@ -63,6 +74,22 @@ struct EstelaSession : public PluginSession<EstelaSession, EstelaOptions> {
     // typeMnemonic=="stablehlo"
     bool extensionsWereMade = false;
     return extensionsWereMade;
+  }
+
+  // Before input conversion: the devices must be declared before IREE's
+  // AssignTargetDevices, which leaves them alone.
+  void
+  extendInputConversionPreprocessingPassPipeline(
+    OpPassManager &passManager, InputDialectOptions::Type inputType
+  ) override {
+    if (options.pynqArchParams) {
+      passManager.addPass(estela::createAssignPynqDevicesPass());
+    }
+    // Before the TOSA input conversion, which lowers the ops whose shapes the
+    // pass refines.
+    if (options.pinBatchToOne) {
+      passManager.addPass(estela::createPinBatchToOnePass());
+    }
   }
 
   // Happens between --compile-to=abi and --compile-to=preprocessing
@@ -129,6 +156,16 @@ struct EstelaSession : public PluginSession<EstelaSession, EstelaOptions> {
     ) {
       mlir::emitWarning(mlir::UnknownLoc::get(context))
         << "STRELA supports inlining only scalar constants.";
+    }
+    if (options.pynqArchParams) {
+      for (llvm::StringRef name : estela::pynqArchFlags) {
+        llvm::cl::Option *flag = registered.lookup(name);
+        if (flag && flag->getNumOccurrences() != 0) {
+          return mlir::emitError(mlir::UnknownLoc::get(context))
+            << "--iree-strela-pynq-arch-params sets what --" << name
+            << " would: drop it";
+        }
+      }
     }
     return success();
   }

@@ -27,6 +27,11 @@ iree_lit_test_suite(
     "operand_width.mlir"
     "quantized_fc.mlir"
     "conv1x1.mlir"
+    "models/ad01.mlir"
+    "models/toycar.mlir"
+    "models/kws.mlir"
+    "models/vww.mlir"
+    "models/str_ww.mlir"
   TOOLS
     FileCheck
     estela::tools::estela-dump-executable

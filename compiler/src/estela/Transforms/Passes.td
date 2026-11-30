@@ -7,6 +7,38 @@ include "mlir/Pass/PassBase.td"
 // Input and global passes
 //===----------------------------------------------------------------------===//
 
+def AssignPynqDevicesPass
+    : Pass<"iree-strela-assign-pynq-devices", "mlir::ModuleOp"> {
+  let summary = "Declares the devices of the PYNQ board";
+  let description = [{
+    Sets `hal.device.targets` to the two devices of the PYNQ board: `cpu0`,
+    the local device of its ARM cores (a Cortex-A9 with NEON, running Linux,
+    which loads executables as system shared libraries), and `strela0`, the
+    STRELA device, with `cpu0` the default. IREE's AssignTargetDevices then
+    keeps them. What --iree-strela-pynq-arch-params runs instead of the
+    --iree-hal-* and --iree-llvmcpu-* flags that would declare them.
+  }];
+  let dependentDialects = [
+    "mlir::iree_compiler::IREE::CPU::IREECPUDialect",
+    "mlir::iree_compiler::IREE::HAL::HALDialect",
+  ];
+}
+
+def PinBatchToOnePass : Pass<"iree-strela-pin-input-batch", "mlir::ModuleOp"> {
+  let summary = "Pins the dynamic batch of the entry points to 1";
+  let description = [{
+    Gives every argument of a public function whose leading dimension is
+    dynamic, the batch of the models tosa-converter-for-tflite writes, a
+    leading dimension of 1, then runs tosa-infer-shapes to carry it through
+    the TOSA ops and into the results. What --iree-strela-pin-batch-to-one
+    runs before the input conversion.
+  }];
+  let dependentDialects = [
+    "mlir::func::FuncDialect",
+    "mlir::tensor::TensorDialect",
+  ];
+}
+
 def AssignTopologyPass : Pass<"iree-strela-assign-topology", "mlir::ModuleOp"> {
   let summary = "Assigns the topology of the STRELA device";
 }
