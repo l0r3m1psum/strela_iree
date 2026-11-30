@@ -3,7 +3,7 @@
 # when cross compiling (the "hostonly" label) or when IREE_BUILD_TESTS is off.
 #
 # Run them with:
-#   ctest --test-dir iree-build -R estela -V
+#   ctest --test-dir build_compiler -R estela -V
 #
 # This directory sits outside the IREE source tree, so without a package root
 # iree_package_ns() names the tests by their path relative to it and they show

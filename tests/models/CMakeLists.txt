@@ -4,7 +4,7 @@
 # subdirectory per model.
 #
 # Run them with:
-#   ctest --test-dir iree-build -R estela/models --output-on-failure
+#   ctest --test-dir build_compiler -R estela/models --output-on-failure
 
 if(NOT IREE_BUILD_TESTS)
   return()

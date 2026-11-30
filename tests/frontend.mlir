@@ -1,6 +1,6 @@
 // What the Estela frontend does to a quantized TFLite model, pass by pass. To
 // run it from the command line
-// $ ctest --test-dir iree-build -R estela/frontend --output-on-failure
+// $ ctest --test-dir build_compiler -R estela/frontend --output-on-failure
 //
 // The frontend is the preprocessing pipeline the plugin installs
 // (extendPreprocessingPassPipeline in PluginRegistration.cpp). It turns each

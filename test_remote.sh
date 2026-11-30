@@ -42,28 +42,6 @@ iree-compile \
 	$pynq_flags \
 	ad01_int8.mlir -o ad01_int8_armv7a.vmfb
 
-iree-compile \
-	--iree-plugin=estela \
-	--iree-estela-fusion \
-	--iree-hal-target-backends=llvm-cpu \
-	--iree-llvmcpu-link-embedded=false \
-	$pynq_flags \
-	ad01_int8.mlir -o ad01_int8_armv7a_strela.vmfb
-
-iree-compile \
-	--iree-hal-target-backends=llvm-cpu \
-	--iree-llvmcpu-link-embedded=false \
-	$pynq_flags \
-	matmul.mlir -o matmul_armv7a.vmfb
-
-iree-compile \
-	--iree-plugin=estela \
-	--iree-estela-fusion \
-	--iree-hal-target-backends=llvm-cpu \
-	--iree-llvmcpu-link-embedded=false \
-	$pynq_flags \
-	matmul.mlir -o matmul_armv7a_strela.vmfb
-
 # tests/transfer.mlir declares unified memory, which binds the CPU's own buffers
 # to STRELA dispatches; the HAL now rejects that instead of letting the CGRA DMA
 # from memory it cannot reach. tests/runtime/strela_ops.mlir has the topology
@@ -90,16 +68,12 @@ iree-compile \
 	$pynq_flags \
 	tests/runtime/strela_transfer.mlir -o strela_transfer_armv7a.vmfb
 
-scp iree-build-arm/tools/iree-run-module \
+scp build_runtime/tools/iree-run-module \
 	3rdparty/strela_pynq/build-pynq/lib/libstrela.so \
-	build-arm/libcustom_module.so \
 	simple_abs_vmx.vmfb \
 	simple_abs_armv7a.vmfb \
 	ad01_int8_vmx.vmfb \
 	ad01_int8_armv7a.vmfb \
-	ad01_int8_armv7a_strela.vmfb \
-	matmul_armv7a.vmfb \
-	matmul_armv7a_strela.vmfb \
 	strela_ops_armv7a.vmfb \
 	strela_transfer_armv7a.vmfb \
 	"root@${ipaddr}:/root"
@@ -130,25 +104,6 @@ ssh -t "root@${ipaddr}" << EOF
 		--function=main \
 		--input="2x640xi8=0" \
 		--device=local-sync
-	# ./iree-run-module \
-	# 	--module=./libcustom_module.so \
-	# 	--module=ad01_int8_armv7a_strela.vmfb \
-	# 	--function=main \
-	# 	--input="2x640xi8=0" \
-	# 	--device=local-sync
-	./iree-run-module \
-		--module=matmul_armv7a.vmfb \
-		--function=main \
-		--input="1x1x1x9xi8=2" \
-		--input="9x1x1x9xi8=2" \
-		--device=local-sync
-	# ./iree-run-module \
-	# 	--module=./libcustom_module.so \
-	# 	--module=matmul_armv7a_strela.vmfb \
-	# 	--function=main \
-	# 	--input="1x1x1x9xi8=2" \
-	# 	--input="9x1x1x9xi8=2" \
-	# 	--device=local-sync
 
 	./iree-run-module --list_drivers 2>&1
 	./iree-run-module --list_devices=strela 2>&1

@@ -1,6 +1,6 @@
 // Some tests meant to explain the Estela compilation flow. To run it from the
 // command line
-// $ ctest --test-dir iree-build -R estela/end2end --rerun-failed --output-on-failure
+// $ ctest --test-dir build_compiler -R estela/end2end --rerun-failed --output-on-failure
 
 // We run the compilation flow up to various points that we use in the test to
 // illustrate what is going on.
