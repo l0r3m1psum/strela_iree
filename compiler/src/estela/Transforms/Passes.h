@@ -27,7 +27,7 @@ inline constexpr llvm::StringLiteral pynqArchFlags[] = {
   "iree-hal-default-device",/*cpu0*/
   "iree-hal-local-target-device-backends",/*=llvm-cpu*/
   "iree-llvmcpu-target-triple",/*=armv7a-none-linux-gnueabihf*/
-  "iree-llvmcpu-target-cpu",/*=cortex-a9*/
+  "iree-llvmcpu-target-cpu",/*=generic*/
   "iree-llvmcpu-target-cpu-features",/*=+vfp3,+neon*/
 };
 

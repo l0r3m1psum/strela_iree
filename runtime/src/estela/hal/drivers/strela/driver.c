@@ -186,11 +186,13 @@ iree_hal_strela_driver_create_device_by_path(
   iree_hal_device_t **out_device
 ) {
   TRACE_FUNC;
+#if 0
   printf(
     "\"%.*s\" \"%.*s\"\n",
     (int)driver_name.size, driver_name.data,
     (int)device_path.size, device_path.data
   );
+#endif
 
   iree_hal_device_id_t device_id = 0;
   return iree_hal_strela_driver_create_device_by_id(

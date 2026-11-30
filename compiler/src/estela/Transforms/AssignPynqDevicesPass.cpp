@@ -23,7 +23,10 @@ getPynqCpuExecutableTarget(MLIRContext *context) {
   IREE::HAL::LLVMCPUTargetCLOptions options =
     OptionsFromFlags<IREE::HAL::LLVMCPUTargetCLOptions>::get();
   options.targetTriple = "armv7a-none-linux-gnueabihf";
-  options.targetCPU = "cortex-a9";
+  // A Cortex-A9, but IREE cannot expand a named 32-bit ARM CPU into its
+  // features: with any name but generic it warns. The code generated might be
+  // slightly slower.
+  options.targetCPU = "generic";
   options.targetCPUFeatures = "+vfp3,+neon";
   IREE::HAL::LLVMTarget target = options.getTargetOptions().target;
 

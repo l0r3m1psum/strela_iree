@@ -11,7 +11,9 @@ is_all_zero(const void *ptr, size_t size) {
   return buf[0] == 0 && memcmp(buf, buf + 1, size - 1) == 0;
 }
 
-#define TRACE_FUNC do { printf("%s\n", __func__); } while(0)
+#define TRACE_FUNC do { printf("%s\n", __func__); } while (0)
+#undef TRACE_FUNC
+#define TRACE_FUNC do { } while (0)
 
 // libstrela keeps one sticky error per device. Turns it into a status and
 // clears it, so the device stays usable after a failed call.
