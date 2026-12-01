@@ -27,3 +27,45 @@ echo "deb [arch=amd64 signed-by=/usr/share/keyrings/bazel-archive-keyring.gpg] h
 
 sudo apt update && sudo apt install bazel-7.4.1
 ```
+
+# Compiler phases reference
+
+```
+--compile-to=<value>         - Compilation phase to run up until before emitting output.
+  =start                     -   Entry point to the compilation pipeline.
+  =input                     -   Performs input processing and lowering into core IREE input dialects (linalg/etc).
+  =abi                       -   Adjusts program ABI for the specified execution environment.
+  =preprocessing             -   Compiles up to the `preprocessing` specified
+  =global-optimization       -   Compiles up to global optimization.
+  =dispatch-creation         -   Compiles up to dispatch creation.
+  =flow                      -   Compiles up to the `flow` dialect.
+  =stream                    -   Compiles up to the `stream` dialect.
+  =executable-sources        -   Compiles up to just before `hal.executable`s are configured, excluding codegen.
+  =executable-configurations -   Compiles up to just before `hal.executable`s are translated, including selection of translation strategies for codegen.
+  =executable-targets        -   Compiles up to translated `hal.executable`s, including codegen.
+  =hal                       -   Compiles up to the `hal` dialect, including codegen.
+  =vm                        -   Compiles up to the `vm` dialect.
+  =end                       -   Complete the full compilation pipeline.
+```
+
+The codegen of the compiler for a custom architecture runs between
+executable-configurations and exebutable-targets.
+
+# TODO
+
+Some tests are useless or redundant now and they should be removed, the models
+from MLPerf Tiny should be used to show/test the things the redundant test do.
+
+Compilation should be invariant to the flags below and similar ones
+```
+--iree-hal-indirect-command-buffers={true,false}
+--iree-execution-model={async-internal,async-external}
+--iree-hal-link-executables={true,false}
+--iree-llvmcpu-link-embedded={true,false}
+```
+A LIT test should to compile with all options disabled and enabled.
+
+Make a `backend.mlir` LIT test that shows how Estela backend works.
+
+There should be a test that validated that (up to a certain point) and MxN
+STRELA is supported.
