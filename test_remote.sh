@@ -1,6 +1,5 @@
 #!/bin/sh
 
-# TODO(Diego): Use loops
 set -e
 
 if [ -z "${BOARD_IP_ADDR}" ]
@@ -86,6 +85,10 @@ ssh "root@${BOARD_IP_ADDR}" << EOF
 	set -xe
 	cd /root/models
 	export LD_LIBRARY_PATH=/root/models
+
+	# TODO(Diego): all the STRELA tests could run in the background to also test
+	# multiprocess STRELA driver, but first we need to allocate less memory (or
+	# even better allocate it dynamically) when opening a STRELA device.
 
 	./iree-run-module --module=ad01_strela.vmfb --function=main \
 		--device=local-sync --device=strela --device_lead_allocator=1 \
