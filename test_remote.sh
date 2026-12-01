@@ -101,7 +101,7 @@ ssh "root@${BOARD_IP_ADDR}" << EOF
 		--input=1x30x1x40xi8=@str_ww_x.bin --expected_output=1x3xi8=@str_ww_y.bin
 EOF
 
-ssh "root@${BOARD_IP_ADDR}" > $out/benchmark.log 2>&1 << EOF || { cat $out/benchmark.log; exit 1; }
+ssh "root@${BOARD_IP_ADDR}" > $out/benchmark.log 2>&1 << EOF
 	set -xe
 	cd /root/models
 	export LD_LIBRARY_PATH=/root/models
@@ -131,4 +131,20 @@ ssh "root@${BOARD_IP_ADDR}" > $out/benchmark.log 2>&1 << EOF || { cat $out/bench
 		--device=local-sync \
 		--input=1x30x1x40xi8=@str_ww_x.bin --benchmark_repetitions=3
 EOF
-cat $out/benchmark.log
+# Wall time per call of each module: the mean and stddev of the repetitions,
+# under the module named by the xtrace line before them.
+awk '
+/^\+ .*iree-benchmark-module/ {
+	for (i = 1; i <= NF; i++)
+		if ($i ~ /^--module=/) {
+			module = substr($i, 10)
+			sub(/\.vmfb$/, "", module)
+		}
+}
+/^BM_.*_mean / { mean = $2 " " $3 }
+/^BM_.*_stddev / { stddev = $2 " " $3 }
+# The last row of the table, just used as a hook for reporting.
+/^BM_.*_cv / {
+	printf "%-16s %10s +- %s\n", module, mean, stddev
+}
+' $out/benchmark.log
