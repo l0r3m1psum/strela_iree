@@ -22,7 +22,7 @@ cmake -G Ninja -B build_compiler -S 3rdparty/iree \
 cmake -G Ninja -B build_runtime -S 3rdparty/iree \
     -DIREE_CMAKE_PLUGIN_PATHS="${PWD}/runtime" \
     -DIREE_EXTERNAL_HAL_DRIVERS=strela \
-    -DCMAKE_TOOLCHAIN_FILE="${PWD}/build_tools/arm_toolchain.cmake" \
+    -DCMAKE_TOOLCHAIN_FILE="${PWD}/arm_toolchain.cmake" \
     -DCMAKE_BUILD_TYPE=RelWithDebInfo \
     -DIREE_HOST_BIN_DIR="${PWD}/build_compiler/install/bin" \
     -DIREE_BUILD_COMPILER=OFF \
