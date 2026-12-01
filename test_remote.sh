@@ -26,7 +26,8 @@ ssh "root@${BOARD_IP_ADDR}" mkdir -p /root/models
 scp build_runtime/tools/iree-run-module \
 	build_runtime/tools/iree-benchmark-module \
 	3rdparty/strela_pynq/build-pynq/lib/libstrela.so \
-	"root@${BOARD_IP_ADDR}:/root/models"
+	"root@${BOARD_IP_ADDR}:/root/models" &
+pids=$!
 
 tiny=3rdparty/tiny/benchmark/training
 
@@ -41,7 +42,7 @@ vww     visual_wake_words/trained_models/vww_96_int8.tflite        1x96x96x3xi8 
 str_ww  streaming_wakeword/trained_models/str_ww_ref_model.tflite  1x30x1x40xi8  1x3xi8
 "
 
-echo "$models" | while read -r name path input output
+while read -r name path input output
 do
 	[ -n "$name" ] || continue  # the first and last blank lines
 	pin="--iree-plugin=estela --iree-strela-pin-input-batch"
@@ -50,23 +51,35 @@ do
 		pin=""
 	fi
 
-	# The converter prints TOSA in the syntax of its own, older, MLIR;
-	# bytecode is versioned, so let iree-opt print it in the current one.
-	tosa-converter-for-tflite "$tiny/$path" -o "${out}/${name}.mlirbc"
-	iree-opt $pin "${out}/${name}.mlirbc" -o "${out}/${name}.mlir"
+	(
+		# The converter prints TOSA in the syntax of its own, older, MLIR;
+		# bytecode is versioned, so let iree-opt print it in the current one.
+		tosa-converter-for-tflite "$tiny/$path" -o "${out}/${name}.mlirbc"
+		iree-opt $pin "${out}/${name}.mlirbc" -o "${out}/${name}.mlir"
 
-	iree-compile $strela_flags "${out}/${name}.mlir" -o "${out}/${name}_strela.vmfb"
-	iree-compile $cpu_flags    "${out}/${name}.mlir" -o "${out}/${name}_cpu.vmfb"
-	iree-compile $host_flags   "${out}/${name}.mlir" -o "${out}/${name}_host.vmfb"
+		iree-compile $strela_flags "${out}/${name}.mlir" -o "${out}/${name}_strela.vmfb"
+		iree-compile $cpu_flags    "${out}/${name}.mlir" -o "${out}/${name}_cpu.vmfb"
+		iree-compile $host_flags   "${out}/${name}.mlir" -o "${out}/${name}_host.vmfb"
 
-	head -c $(( $(echo "${input%x*}" | tr x '*') )) /dev/urandom > "$out/${name}_x.bin"
-	iree-run-module --device=local-sync \
-		--module="$out/${name}_host.vmfb" --function=main \
-		--input="$input=@$out/${name}_x.bin" --output="@$out/${name}_y.bin"
+		head -c $(( $(echo "${input%x*}" | tr x '*') )) /dev/urandom > "$out/${name}_x.bin"
+		iree-run-module --device=local-sync \
+			--module="$out/${name}_host.vmfb" --function=main \
+			--input="$input=@$out/${name}_x.bin" --output="@$out/${name}_y.bin"
 
-	scp "${out}/${name}_strela.vmfb" "${out}/${name}_cpu.vmfb" \
-		"${out}/${name}_x.bin" "${out}/${name}_y.bin" \
-		"root@${BOARD_IP_ADDR}:/root/models"
+		scp "${out}/${name}_strela.vmfb" "${out}/${name}_cpu.vmfb" \
+			"${out}/${name}_x.bin" "${out}/${name}_y.bin" \
+			"root@${BOARD_IP_ADDR}:/root/models"
+	) &
+	pids="$pids $!"
+# We can't echo(1) in the while because otherwise the loop runs in a sub-shell
+# and it updates a fresh pids variable.
+done <<EOF
+$models
+EOF
+
+for pid in $pids
+do
+  wait "$pid"
 done
 
 ssh "root@${BOARD_IP_ADDR}" << EOF
