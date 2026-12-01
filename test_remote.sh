@@ -1,142 +1,135 @@
 #!/bin/sh
 
+# TODO(Diego): Use loops
 set -e
 
-if [ -z "$1" ]
+if [ -z "${BOARD_IP_ADDR}" ]
 then
-	echo "Missing IP address" >&2
+	echo "The environment variable BOARD_IP_ADDR is not set." >&2
 	exit 1
 fi
-ipaddr="$1"
 
-pynq_flags="--iree-llvmcpu-target-triple=armv7a-none-linux-gnueabihf --iree-llvmcpu-target-cpu=generic --iree-llvmcpu-target-cpu-features=+vfp3,+neon"
+(
+	cd 3rdparty/strela_pynq
+	# This configures the board and runs some simple tests, if something goes
+	# wrong in the commands executed on the remote board by ssh this is reported
+	# and the error code is returned to the host via ssh.
+	make test-board
+)
 
-tosa-converter-for-tflite \
-3rdparty/tiny/benchmark/training/anomaly_detection/trained_models/ad01_int8.tflite \
--o ad01_int8.mlirbc
+out=build_runtime/models
+mkdir -p "$out"
+tiny=3rdparty/tiny/benchmark/training
+
+strela_flags="--iree-plugin=estela --iree-strela-pynq-arch-params --iree-llvmcpu-debug-symbols=false --iree-stream-resource-index-bits=32"
+cpu_flags="--iree-hal-target-device=local --iree-hal-local-target-device-backends=llvm-cpu --iree-llvmcpu-target-triple=armv7a-none-linux-gnueabihf --iree-llvmcpu-target-cpu=generic --iree-llvmcpu-target-cpu-features=+vfp3,+neon --iree-llvmcpu-link-embedded=false --iree-llvmcpu-debug-symbols=false"
+host_flags="--iree-hal-target-device=local --iree-hal-local-target-device-backends=llvm-cpu --iree-llvmcpu-target-cpu=host"
+
 # The converter prints TOSA in the syntax of its own, older, MLIR; bytecode is
-# versioned, so let iree-opt print it in the current one.
-iree-opt ad01_int8.mlirbc -o ad01_int8.mlir
+# versioned, so let iree-opt print it in the current one. kws, vww and str_ww
+# have their batch pinned to 1 there: they do not compile with it dynamic.
+tosa-converter-for-tflite $tiny/anomaly_detection/trained_models/ad01_int8.tflite         -o $out/ad01.mlirbc
+tosa-converter-for-tflite $tiny/keyword_spotting/trained_models/kws_ref_model.tflite      -o $out/kws.mlirbc
+tosa-converter-for-tflite $tiny/visual_wake_words/trained_models/vww_96_int8.tflite       -o $out/vww.mlirbc
+tosa-converter-for-tflite $tiny/streaming_wakeword/trained_models/str_ww_ref_model.tflite -o $out/str_ww.mlirbc
+iree-opt                                                    $out/ad01.mlirbc   -o $out/ad01.mlir
+iree-opt --iree-plugin=estela --iree-strela-pin-input-batch $out/kws.mlirbc    -o $out/kws.mlir
+iree-opt --iree-plugin=estela --iree-strela-pin-input-batch $out/vww.mlirbc    -o $out/vww.mlir
+iree-opt --iree-plugin=estela --iree-strela-pin-input-batch $out/str_ww.mlirbc -o $out/str_ww.mlir
 
-iree-compile \
-	--iree-hal-target-device=local \
-	--iree-hal-local-target-device-backends=vmvx \
-	3rdparty/iree/samples/models/simple_abs.mlir -o simple_abs_vmx.vmfb
+# For the board, with STRELA and without, and for this machine's CPU.
+iree-compile $strela_flags $out/ad01.mlir   -o $out/ad01_strela.vmfb
+iree-compile $strela_flags $out/kws.mlir    -o $out/kws_strela.vmfb
+iree-compile $strela_flags $out/vww.mlir    -o $out/vww_strela.vmfb
+iree-compile $strela_flags $out/str_ww.mlir -o $out/str_ww_strela.vmfb
+iree-compile $cpu_flags    $out/ad01.mlir   -o $out/ad01_cpu.vmfb
+iree-compile $cpu_flags    $out/kws.mlir    -o $out/kws_cpu.vmfb
+iree-compile $cpu_flags    $out/vww.mlir    -o $out/vww_cpu.vmfb
+iree-compile $cpu_flags    $out/str_ww.mlir -o $out/str_ww_cpu.vmfb
+iree-compile $host_flags   $out/ad01.mlir   -o $out/ad01_host.vmfb
+iree-compile $host_flags   $out/kws.mlir    -o $out/kws_host.vmfb
+iree-compile $host_flags   $out/vww.mlir    -o $out/vww_host.vmfb
+iree-compile $host_flags   $out/str_ww.mlir -o $out/str_ww_host.vmfb
 
-iree-compile \
-	--iree-hal-target-backends=llvm-cpu \
-	--iree-llvmcpu-link-embedded=false \
-	$pynq_flags \
-	3rdparty/iree/samples/models/simple_abs.mlir -o simple_abs_armv7a.vmfb
+# Random inputs, and the host's outputs for them. Raw bytes, with their types
+# on the command line: an .npy has no signless i8, and --expected_output also
+# compares the element type.
+head -c $((1*640))       /dev/urandom > $out/ad01_x.bin
+head -c $((1*49*10*1))   /dev/urandom > $out/kws_x.bin
+head -c $((1*96*96*3))   /dev/urandom > $out/vww_x.bin
+head -c $((1*30*1*40))   /dev/urandom > $out/str_ww_x.bin
+iree-run-module --device=local-sync --module=$out/ad01_host.vmfb --function=main \
+	--input=1x640xi8=@$out/ad01_x.bin --output=@$out/ad01_y.bin > /dev/null
+iree-run-module --device=local-sync --module=$out/kws_host.vmfb --function=main \
+	--input=1x49x10x1xi8=@$out/kws_x.bin --output=@$out/kws_y.bin > /dev/null
+iree-run-module --device=local-sync --module=$out/vww_host.vmfb --function=main \
+	--input=1x96x96x3xi8=@$out/vww_x.bin --output=@$out/vww_y.bin > /dev/null
+iree-run-module --device=local-sync --module=$out/str_ww_host.vmfb --function=main \
+	--input=1x30x1x40xi8=@$out/str_ww_x.bin --output=@$out/str_ww_y.bin > /dev/null
 
-iree-compile \
-	--iree-plugin=estela \
-	--iree-hal-target-device=local \
-	--iree-hal-local-target-device-backends=vmvx \
-	ad01_int8.mlir -o ad01_int8_vmx.vmfb
-
-iree-compile \
-	--iree-plugin=estela \
-	--iree-hal-target-backends=llvm-cpu \
-	--iree-llvmcpu-link-embedded=false \
-	$pynq_flags \
-	ad01_int8.mlir -o ad01_int8_armv7a.vmfb
-
-# tests/transfer.mlir declares unified memory, which binds the CPU's own buffers
-# to STRELA dispatches; the HAL now rejects that instead of letting the CGRA DMA
-# from memory it cannot reach. tests/runtime/strela_ops.mlir has the topology
-# STRELA really has.
-iree-compile \
-	--iree-plugin=estela \
-	--iree-execution-model=async-external \
-	--iree-hal-target-device=device_a=local[0] \
-	--iree-hal-target-device=device_b=strela \
-	--iree-hal-default-device=device_a \
-	--iree-hal-local-target-device-backends=llvm-cpu \
-	--iree-llvmcpu-link-embedded=false \
-	$pynq_flags \
-	tests/runtime/strela_ops.mlir -o strela_ops_armv7a.vmfb
-
-iree-compile \
-	--iree-plugin=estela \
-	--iree-execution-model=async-external \
-	--iree-hal-target-device=device_a=local[0] \
-	--iree-hal-target-device=device_b=strela \
-	--iree-hal-default-device=device_a \
-	--iree-hal-local-target-device-backends=llvm-cpu \
-	--iree-llvmcpu-link-embedded=false \
-	$pynq_flags \
-	tests/runtime/strela_transfer.mlir -o strela_transfer_armv7a.vmfb
-
+ssh "root@${BOARD_IP_ADDR}" mkdir -p /root/models
 scp build_runtime/tools/iree-run-module \
+	build_runtime/tools/iree-benchmark-module \
 	3rdparty/strela_pynq/build-pynq/lib/libstrela.so \
-	simple_abs_vmx.vmfb \
-	simple_abs_armv7a.vmfb \
-	ad01_int8_vmx.vmfb \
-	ad01_int8_armv7a.vmfb \
-	strela_ops_armv7a.vmfb \
-	strela_transfer_armv7a.vmfb \
-	"root@${ipaddr}:/root"
-ssh -t "root@${ipaddr}" << EOF
-	set -xe
-	# The board also has an old libstrela in /usr/local/lib, which ldconfig
-	# would find first.
-	export LD_LIBRARY_PATH=/root
-	# TODO(Diego): I guess I have to install there the new libstrela when
-	# downloading files to the board in the strela_pynq project.
-	./iree-run-module \
-		--module=simple_abs_vmx.vmfb \
-		--function=abs \
-		--input="f32=-1" \
-		--device=local-sync
-	./iree-run-module \
-		--module=simple_abs_armv7a.vmfb \
-		--function=abs \
-		--input="f32=-1" \
-		--device=local-sync
-	./iree-run-module \
-		--module=ad01_int8_vmx.vmfb \
-		--function=main \
-		--input="2x640xi8=0" \
-		--device=local-sync
-	./iree-run-module \
-		--module=ad01_int8_armv7a.vmfb \
-		--function=main \
-		--input="2x640xi8=0" \
-		--device=local-sync
+	$out/*_strela.vmfb \
+	$out/*_cpu.vmfb \
+	$out/*_x.bin \
+	$out/*_y.bin \
+	"root@${BOARD_IP_ADDR}:/root/models"
 
-	./iree-run-module --list_drivers 2>&1
-	./iree-run-module --list_devices=strela 2>&1
-	# --device_lead_allocator=1 puts buffers both devices touch in STRELA
-	# memory, the only memory the CGRA can reach.
-	./iree-run-module \
-		--module=strela_ops_armv7a.vmfb \
-		--function=add \
-		--input="16xi32=1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16" \
-		--input="16xi32=10 20 30 40 50 60 70 80 90 100 110 120 130 140 150 160" \
-		--expected_output="16xi32=11 22 33 44 55 66 77 88 99 110 121 132 143 154 165 176" \
-		--device=local-sync \
-		--device=strela \
-		--device_lead_allocator=1
-	./iree-run-module \
-		--module=strela_ops_armv7a.vmfb \
-		--function=relu \
-		--input="16xi32=-1 2 -3 4 -5 6 -7 8 -9 10 -11 12 -13 14 -15 16" \
-		--expected_output="16xi32=0 2 0 4 0 6 0 8 0 10 0 12 0 14 0 16" \
-		--device=local-sync \
-		--device=strela \
-		--device_lead_allocator=1
-	# Expected result: min(relu(1 + 2) + relu(3 - 10)) = 3. Not checked with
-	# --expected_output: iree-run-module fails a scalar i32 against i32 as a
-	# "variant types mismatch".
-	./iree-run-module \
-		--module=strela_transfer_armv7a.vmfb \
-		--function=main \
-		--input="8x9xi32=1" \
-		--input="8x9xi32=2" \
-		--input="8x9xi32=3" \
-		--input="8x9xi32=-10" \
-		--device=local-sync \
-		--device=strela \
-		--device_lead_allocator=1
+# Quality: the board's outputs must be the host's.
+# --device_lead_allocator=1 puts buffers both devices touch in STRELA memory,
+# the only memory the CGRA can reach.
+ssh "root@${BOARD_IP_ADDR}" << EOF
+	set -xe
+	cd /root/models
+	export LD_LIBRARY_PATH=/root/models
+	./iree-run-module --module=ad01_strela.vmfb --function=main \
+		--device=local-sync --device=strela --device_lead_allocator=1 \
+		--input=1x640xi8=@ad01_x.bin --expected_output=1x640xi8=@ad01_y.bin
+	./iree-run-module --module=kws_strela.vmfb --function=main \
+		--device=local-sync --device=strela --device_lead_allocator=1 \
+		--input=1x49x10x1xi8=@kws_x.bin --expected_output=1x12xi8=@kws_y.bin
+	./iree-run-module --module=vww_strela.vmfb --function=main \
+		--device=local-sync --device=strela --device_lead_allocator=1 \
+		--input=1x96x96x3xi8=@vww_x.bin --expected_output=1x2xi8=@vww_y.bin
+	./iree-run-module --module=str_ww_strela.vmfb --function=main \
+		--device=local-sync --device=strela --device_lead_allocator=1 \
+		--input=1x30x1x40xi8=@str_ww_x.bin --expected_output=1x3xi8=@str_ww_y.bin
+	./iree-run-module --module=ad01_cpu.vmfb --function=main --device=local-sync \
+		--input=1x640xi8=@ad01_x.bin --expected_output=1x640xi8=@ad01_y.bin
+	./iree-run-module --module=kws_cpu.vmfb --function=main --device=local-sync \
+		--input=1x49x10x1xi8=@kws_x.bin --expected_output=1x12xi8=@kws_y.bin
+	./iree-run-module --module=vww_cpu.vmfb --function=main --device=local-sync \
+		--input=1x96x96x3xi8=@vww_x.bin --expected_output=1x2xi8=@vww_y.bin
+	./iree-run-module --module=str_ww_cpu.vmfb --function=main --device=local-sync \
+		--input=1x30x1x40xi8=@str_ww_x.bin --expected_output=1x3xi8=@str_ww_y.bin
 EOF
+
+# Benchmarks: the time per call is the "mean" row of each.
+ssh "root@${BOARD_IP_ADDR}" > $out/benchmark.log 2>&1 << EOF || { cat $out/benchmark.log; exit 1; }
+	set -xe
+	cd /root/models
+	export LD_LIBRARY_PATH=/root/models
+	./iree-benchmark-module --module=ad01_strela.vmfb --function=main \
+		--device=local-sync --device=strela --device_lead_allocator=1 \
+		--input=1x640xi8=@ad01_x.bin --benchmark_repetitions=3
+	./iree-benchmark-module --module=kws_strela.vmfb --function=main \
+		--device=local-sync --device=strela --device_lead_allocator=1 \
+		--input=1x49x10x1xi8=@kws_x.bin --benchmark_repetitions=3
+	./iree-benchmark-module --module=vww_strela.vmfb --function=main \
+		--device=local-sync --device=strela --device_lead_allocator=1 \
+		--input=1x96x96x3xi8=@vww_x.bin --benchmark_repetitions=3
+	./iree-benchmark-module --module=str_ww_strela.vmfb --function=main \
+		--device=local-sync --device=strela --device_lead_allocator=1 \
+		--input=1x30x1x40xi8=@str_ww_x.bin --benchmark_repetitions=3
+	./iree-benchmark-module --module=ad01_cpu.vmfb --function=main --device=local-sync \
+		--input=1x640xi8=@ad01_x.bin --benchmark_repetitions=3
+	./iree-benchmark-module --module=kws_cpu.vmfb --function=main --device=local-sync \
+		--input=1x49x10x1xi8=@kws_x.bin --benchmark_repetitions=3
+	./iree-benchmark-module --module=vww_cpu.vmfb --function=main --device=local-sync \
+		--input=1x96x96x3xi8=@vww_x.bin --benchmark_repetitions=3
+	./iree-benchmark-module --module=str_ww_cpu.vmfb --function=main --device=local-sync \
+		--input=1x30x1x40xi8=@str_ww_x.bin --benchmark_repetitions=3
+EOF
+cat $out/benchmark.log
