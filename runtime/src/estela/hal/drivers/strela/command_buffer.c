@@ -371,11 +371,9 @@ iree_hal_strela_column_place(
   return iree_ok_status();
 }
 
-// Runs one job to completion.
+// Waits for a started job and frees it.
 static iree_status_t
-iree_hal_strela_job_run(strela_dev *dev, strela_kernel kernel, strela_conf *conf) {
-  strela_job job = strela_job_config(dev, kernel, conf);
-  strela_job_submit(dev, job);
+iree_hal_strela_job_finish(strela_dev *dev, strela_job job) {
   // The driver's timeout bounds this: a job that hangs is cancelled.
   strela_job_wait(dev, job, -1);
   iree_status_t status = iree_hal_strela_status_from_dev(dev, "running a STRELA job");
@@ -399,33 +397,37 @@ iree_hal_strela_job_run(strela_dev *dev, strela_kernel kernel, strela_conf *conf
   return status;
 }
 
+// How many jobs a dispatch keeps in the driver at once, so the device does not
+// sit idle while the CPU prepares the next one.
+#define IREE_HAL_STRELA_JOBS_IN_FLIGHT 2
+
+// The jobs a dispatch has started and not yet finished. A slot holds the job
+// started IREE_HAL_STRELA_JOBS_IN_FLIGHT jobs ago, so finishing it makes room
+// for the next one without waiting on the jobs started after it.
+typedef struct iree_hal_strela_job_ring_t {
+  strela_job jobs[IREE_HAL_STRELA_JOBS_IN_FLIGHT];
+  size_t index;
+} iree_hal_strela_job_ring_t;
+
+// Finishes the job in the current slot, if any, and empties the slot. Emptying
+// matters: a libstrela handle is a slot number that a later job can reuse.
 static iree_status_t
-iree_hal_strela_job_run_workgroup(
-  strela_dev *dev,
-  strela_kernel kernel,
-  const iree_hal_strela_column_t inputs[IREE_HAL_STRELA_COLUMN_COUNT],
-  const iree_hal_strela_column_t outputs[IREE_HAL_STRELA_COLUMN_COUNT],
-  const uint32_t id[3]
-) {
-  size_t in[IREE_HAL_STRELA_COLUMN_COUNT], out[IREE_HAL_STRELA_COLUMN_COUNT];
-  for (size_t c = 0; c < IREE_HAL_STRELA_COLUMN_COUNT; ++c) {
-    IREE_RETURN_IF_ERROR(iree_hal_strela_column_place(&inputs[c], id, &in[c]));
-    IREE_RETURN_IF_ERROR(iree_hal_strela_column_place(&outputs[c], id, &out[c]));
+iree_hal_strela_job_ring_finish(iree_hal_strela_job_ring_t *ring, strela_dev *dev) {
+  strela_job job = ring->jobs[ring->index];
+  ring->jobs[ring->index] = (strela_job){0};
+  // if (!job.valid) the slot is just empty.
+  iree_status_t status = iree_ok_status();
+  if (job.valid) {
+    status = iree_hal_strela_job_finish(dev, job);
   }
-  strela_conf conf = {
-    .inp0_offset = in[0], .inp0_count = inputs[0].word_count, .inp0_stride = inputs[0].word_stride,
-    .inp1_offset = in[1], .inp1_count = inputs[1].word_count, .inp1_stride = inputs[1].word_stride,
-    .inp2_offset = in[2], .inp2_count = inputs[2].word_count, .inp2_stride = inputs[2].word_stride,
-    .inp3_offset = in[3], .inp3_count = inputs[3].word_count, .inp3_stride = inputs[3].word_stride,
-    .out0_offset = out[0], .out0_count = outputs[0].word_count,
-    .out1_offset = out[1], .out1_count = outputs[1].word_count,
-    .out2_offset = out[2], .out2_count = outputs[2].word_count,
-    .out3_offset = out[3], .out3_count = outputs[3].word_count,
-  };
-  return iree_hal_strela_job_run(dev, kernel, &conf);
+  return status;
 }
 
-// One STRELA job per workgroup, one after the other.
+static void
+iree_hal_strela_job_ring_advance(iree_hal_strela_job_ring_t *ring) {
+  ring->index = (ring->index + 1) % IREE_HAL_STRELA_JOBS_IN_FLIGHT;
+}
+
 static iree_status_t
 iree_hal_strela_command_buffer_dispatch(
   iree_hal_command_buffer_t *base_command_buffer,
@@ -492,13 +494,64 @@ iree_hal_strela_command_buffer_dispatch(
     }
   }
 
+  iree_hal_strela_job_ring_t ring = {0};
   uint32_t id[3];
   for (id[2] = 0; iree_status_is_ok(status) && id[2] < count[2]; ++id[2]) {
     for (id[1] = 0; iree_status_is_ok(status) && id[1] < count[1]; ++id[1]) {
       for (id[0] = 0; iree_status_is_ok(status) && id[0] < count[0]; ++id[0]) {
-        status = iree_hal_strela_job_run_workgroup(dev, export->kernel, inputs, outputs, id);
+        status = iree_hal_strela_job_ring_finish(&ring, dev);
+
+        // No early return from here on: the jobs in the ring must be finished
+        // below whatever happens.
+        size_t in[IREE_HAL_STRELA_COLUMN_COUNT] = {0}, out[IREE_HAL_STRELA_COLUMN_COUNT] = {0};
+        for (size_t c = 0; iree_status_is_ok(status) && c < IREE_HAL_STRELA_COLUMN_COUNT; ++c) {
+          if (iree_status_is_ok(status)) {
+            status = iree_hal_strela_column_place(&inputs[c], id, &in[c]);
+          }
+          if (iree_status_is_ok(status)) {
+            status = iree_hal_strela_column_place(&outputs[c], id, &out[c]);
+          }
+        }
+        strela_conf conf = {
+          .inp0_offset = in[0], .inp0_count = inputs[0].word_count, .inp0_stride = inputs[0].word_stride,
+          .inp1_offset = in[1], .inp1_count = inputs[1].word_count, .inp1_stride = inputs[1].word_stride,
+          .inp2_offset = in[2], .inp2_count = inputs[2].word_count, .inp2_stride = inputs[2].word_stride,
+          .inp3_offset = in[3], .inp3_count = inputs[3].word_count, .inp3_stride = inputs[3].word_stride,
+          .out0_offset = out[0], .out0_count = outputs[0].word_count,
+          .out1_offset = out[1], .out1_count = outputs[1].word_count,
+          .out2_offset = out[2], .out2_count = outputs[2].word_count,
+          .out3_offset = out[3], .out3_count = outputs[3].word_count,
+        };
+
+        if (iree_status_is_ok(status)) {
+          strela_job job = strela_job_config(dev, export->kernel, &conf);
+          strela_job_submit(dev, job);
+          // libstrela's error is sticky and turns every later call into a
+          // no-op, so it has to be read now, before the next call.
+          status = iree_hal_strela_status_from_dev(dev, "submitting a STRELA job");
+          if (iree_status_is_ok(status)) {
+            ring.jobs[ring.index] = job;
+          } else if (job.valid) {
+            // Nothing may be left to free: a job that was configured but not
+            // submitted is freed here, and one that got into the driver is
+            // waited for by strela_job_free.
+            strela_job_free(dev, job);
+            status = iree_status_join(
+              status, iree_hal_strela_status_from_dev(dev, "freeing a STRELA job")
+            );
+          }
+        }
+
+        iree_hal_strela_job_ring_advance(&ring);
       }
     }
+  }
+
+  // Even after an error: nothing should still be running when the dispatch
+  // returns. The current slot holds the oldest job.
+  for (size_t i = 0; i < IREE_HAL_STRELA_JOBS_IN_FLIGHT; ++i) {
+    status = iree_status_join(status, iree_hal_strela_job_ring_finish(&ring, dev));
+    iree_hal_strela_job_ring_advance(&ring);
   }
 
   // The CPU must see what the device wrote.
