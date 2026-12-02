@@ -8,26 +8,7 @@ then
 	exit 1
 fi
 
-(
-	cd 3rdparty/strela_pynq
-	# This configures the board and runs some simple tests, if something goes
-	# wrong in the commands executed on the remote board by ssh this is reported
-	# and the error code is returned to the host via ssh.
-	make test-board
-)
-
 out=build_runtime/models
-rm -rf "$out"
-mkdir -p "$out"
-
-ssh "root@${BOARD_IP_ADDR}" rm -rf /root/models
-ssh "root@${BOARD_IP_ADDR}" mkdir -p /root/models
-scp build_runtime/tools/iree-run-module \
-	build_runtime/tools/iree-benchmark-module \
-	3rdparty/strela_pynq/build-pynq/lib/libstrela.so \
-	"root@${BOARD_IP_ADDR}:/root/models" &
-pids=$!
-
 tiny=3rdparty/tiny/benchmark/training
 
 strela_flags="--iree-plugin=estela --iree-strela-pynq-arch-params --iree-llvmcpu-debug-symbols=false --iree-stream-resource-index-bits=32"
@@ -40,6 +21,26 @@ kws     keyword_spotting/trained_models/kws_ref_model.tflite       1x49x10x1xi8 
 vww     visual_wake_words/trained_models/vww_96_int8.tflite        1x96x96x3xi8  1x2xi8
 str_ww  streaming_wakeword/trained_models/str_ww_ref_model.tflite  1x30x1x40xi8  1x3xi8
 "
+
+(
+	cd 3rdparty/strela_pynq
+	# This configures the board and runs some simple tests, if something goes
+	# wrong in the commands executed on the remote board by ssh this is reported
+	# and the error code is returned to the host via ssh.
+	make test-board
+) &
+pids=$!
+
+rm -rf "$out"
+mkdir -p "$out"
+
+ssh "root@${BOARD_IP_ADDR}" rm -rf /root/models
+ssh "root@${BOARD_IP_ADDR}" mkdir -p /root/models
+scp build_runtime/tools/iree-run-module \
+	build_runtime/tools/iree-benchmark-module \
+	3rdparty/strela_pynq/build-pynq/lib/libstrela.so \
+	"root@${BOARD_IP_ADDR}:/root/models" &
+pids="$pids $!"
 
 while read -r name path input output
 do
