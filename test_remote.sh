@@ -164,3 +164,29 @@ awk '
 	printf "%-16s %10s +- %s\n", module, mean, stddev
 }
 ' $out/benchmark.log
+
+ssh "root@${BOARD_IP_ADDR}" << EOF
+	set -xe
+	cd /root/models
+
+	# strela_job_config  ioctl(SYNCOBJ_CREATE)
+	# strela_job_submit  ioctl(STRELA_SUBMIT), ioctl(SYNCOBJ_HANDLE_TO_FD)
+	# strela_job_wait    poll, ioctl(SYNC_IOC_FILE_INFO)
+	# strela_job_free    close, ioctl(SYNCOBJ_DESTROY)
+
+	strace -f -c -e trace=ioctl,poll,close \
+		./iree-run-module \
+			--module=ad01_strela.vmfb --function=main \
+			--device=local-sync --device=strela --device_lead_allocator=1 \
+			--input=1x640xi8=@ad01_x.bin > /dev/null
+
+	strace -f -X verbose -e trace=ioctl,poll,close -o /tmp/sc.log \
+		./iree-run-module \
+			--module=ad01_strela.vmfb --function=main \
+			--device=local-sync --device=strela --device_lead_allocator=1 \
+			--input=1x640xi8=@ad01_x.bin > /dev/null \
+	&& sed "
+		s|\(0xc0186440\) /\* _IOC(.*) \*/|\1 /* STRELA_GEM_NEW */|;
+		s|\(0x40186441\) /\* _IOC(.*) \*/|\1 /* STRELA_GEM_SYNC */|;
+		s|\(0xc08c6442\) /\* _IOC(.*) \*/|\1 /* STRELA_SUBMIT */|" /tmp/sc.log
+EOF
