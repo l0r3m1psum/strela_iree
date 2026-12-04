@@ -174,6 +174,7 @@ iree_hal_strela_driver_create_device_by_id(
   );
 }
 
+// --device=strela runs on every CGRA, --device=strela://N on CGRA N alone.
 static iree_status_t
 iree_hal_strela_driver_create_device_by_path(
   iree_hal_driver_t *base_driver,
@@ -186,23 +187,24 @@ iree_hal_strela_driver_create_device_by_path(
   iree_hal_device_t **out_device
 ) {
   TRACE_FUNC;
-#if 0
-  printf(
-    "\"%.*s\" \"%.*s\"\n",
-    (int)driver_name.size, driver_name.data,
-    (int)device_path.size, device_path.data
-  );
-#endif
+  iree_hal_strela_driver_t *driver = iree_hal_strela_driver_cast(base_driver);
 
-  iree_hal_device_id_t device_id = 0;
-  return iree_hal_strela_driver_create_device_by_id(
-    base_driver,
-    device_id,
-    param_count,
-    params,
-    device_create_params,
-    host_allocator,
-    out_device
+  iree_hal_strela_device_options_t options;
+  iree_hal_strela_device_options_initialize(&options);
+
+  if (!iree_string_view_is_empty(device_path)) {
+    int32_t cgra = 0;
+    if (!iree_string_view_atoi_int32(device_path, &cgra) || cgra < 0) {
+      return iree_make_status(
+        IREE_STATUS_INVALID_ARGUMENT, "STRELA device path '%.*s' is not a CGRA number",
+        (int)device_path.size, device_path.data
+      );
+    }
+    options.cgra = cgra;
+  }
+
+  return iree_hal_strela_device_create(
+    driver->identifier, &options, device_create_params, host_allocator, out_device
   );
 }
 

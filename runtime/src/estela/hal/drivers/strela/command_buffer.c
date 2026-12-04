@@ -5,7 +5,7 @@
 typedef struct {
   iree_hal_command_buffer_t base;
   iree_allocator_t host_allocator;
-  strela_dev *dev;
+  iree_hal_strela_cgras_t cgras;
 } iree_hal_strela_command_buffer_t;
 
 static const iree_hal_command_buffer_vtable_t iree_hal_strela_command_buffer_vtable;
@@ -18,7 +18,7 @@ iree_hal_strela_command_buffer_cast(iree_hal_command_buffer_t *base_value) {
 
 static iree_status_t
 iree_hal_strela_command_buffer_create(
-  strela_dev *dev,
+  iree_hal_strela_cgras_t cgras,
   iree_hal_allocator_t* device_allocator,
   iree_hal_command_buffer_mode_t mode,
   iree_hal_command_category_t command_categories,
@@ -54,7 +54,7 @@ iree_hal_strela_command_buffer_create(
       &command_buffer->base
     );
     command_buffer->host_allocator = host_allocator;
-    command_buffer->dev = dev;
+    command_buffer->cgras = cgras;
     command_buffer_base = &command_buffer->base;
   }
 
@@ -371,18 +371,10 @@ iree_hal_strela_column_place(
   return iree_ok_status();
 }
 
-// Runs confs[0..count) as one job, waits for it and frees it. libstrela copies
-// the confs.
+// Waits for a submitted job and frees it. libstrela's error is sticky: after a
+// failed submit both calls do nothing, so this one check covers the submit too.
 static iree_status_t
-iree_hal_strela_job_run(
-  strela_dev *dev,
-  strela_kernel kernel,
-  const strela_conf *confs,
-  size_t count
-) {
-  // libstrela's error is sticky: once a call fails, the ones after it do
-  // nothing, so one check at the end covers all three.
-  strela_job job = strela_job_submit(dev, kernel, confs, count);
+iree_hal_strela_job_finish(strela_dev *dev, strela_job job) {
   // The driver's timeout bounds this: a job that hangs is cancelled.
   strela_job_state state = strela_job_wait(dev, job, -1);
   strela_job_free(dev, job);
@@ -413,7 +405,7 @@ iree_hal_strela_command_buffer_dispatch(
   TRACE_FUNC;
   iree_hal_strela_command_buffer_t *command_buffer = iree_hal_strela_command_buffer_cast(base_command_buffer);
   iree_hal_strela_executable_t *executable = iree_hal_strela_executable_cast(base_executable);
-  strela_dev *dev = command_buffer->dev;
+  const iree_hal_strela_cgras_t *cgras = &command_buffer->cgras;
   iree_status_t status = iree_ok_status();
   iree_hal_strela_column_t inputs[IREE_HAL_STRELA_COLUMN_COUNT];
   iree_hal_strela_column_t outputs[IREE_HAL_STRELA_COLUMN_COUNT];
@@ -466,10 +458,16 @@ iree_hal_strela_command_buffer_dispatch(
     }
   }
 
-  // One conf per workgroup, and one job per STRELA_JOB_CONFS_MAX of them:
-  // normally the whole dispatch is a single job, with the kernel loaded once.
+  // One conf per workgroup. The CGRAs split the workgroups by linear index, a
+  // contiguous range each, and each range is one job, so normally a dispatch is
+  // one round of jobs, one per CGRA, all running at once. A job takes at most
+  // STRELA_JOB_CONFS_MAX confs: a larger dispatch takes more rounds.
   uint64_t workgroups = (uint64_t)count[0] * count[1] * count[2];
-  size_t capacity = (size_t)iree_min(workgroups, (uint64_t)STRELA_JOB_CONFS_MAX);
+  // Fewer workgroups than CGRAs leave some idle.
+  uint64_t cgra_count = iree_min((uint64_t)cgras->count, workgroups);
+  size_t capacity = (size_t)iree_min(
+    (workgroups + cgra_count - 1) / cgra_count, (uint64_t)STRELA_JOB_CONFS_MAX
+  );
   strela_conf *confs = NULL;
   if (iree_status_is_ok(status)) {
     status = iree_allocator_malloc(
@@ -477,11 +475,21 @@ iree_hal_strela_command_buffer_dispatch(
     );
   }
 
-  size_t batched = 0;
-  uint32_t id[3];
-  for (id[2] = 0; iree_status_is_ok(status) && id[2] < count[2]; ++id[2]) {
-    for (id[1] = 0; iree_status_is_ok(status) && id[1] < count[1]; ++id[1]) {
-      for (id[0] = 0; iree_status_is_ok(status) && id[0] < count[0]; ++id[0]) {
+  // The linear index of the next workgroup to run.
+  uint64_t next = 0;
+  while (iree_status_is_ok(status) && next < workgroups) {
+    uint64_t share = (workgroups - next + cgra_count - 1) / cgra_count;
+    size_t chunk = (size_t)iree_min(share, (uint64_t)capacity);
+    strela_job jobs[IREE_HAL_STRELA_MAX_CGRAS];
+    size_t submitted = 0;
+    for (size_t d = 0; iree_status_is_ok(status) && d < cgra_count && next < workgroups; ++d) {
+      size_t batched = (size_t)iree_min((uint64_t)chunk, workgroups - next);
+      for (size_t i = 0; iree_status_is_ok(status) && i < batched; ++i, ++next) {
+        uint32_t id[3] = {
+          (uint32_t)(next % count[0]),
+          (uint32_t)(next / count[0] % count[1]),
+          (uint32_t)(next / count[0] / count[1]),
+        };
         // Where each column's words are for this workgroup.
         size_t in[IREE_HAL_STRELA_COLUMN_COUNT], out[IREE_HAL_STRELA_COLUMN_COUNT];
         for (size_t c = 0; iree_status_is_ok(status) && c < IREE_HAL_STRELA_COLUMN_COUNT; ++c) {
@@ -491,7 +499,7 @@ iree_hal_strela_command_buffer_dispatch(
           }
         }
         if (!iree_status_is_ok(status)) break;
-        confs[batched] = (strela_conf){
+        confs[i] = (strela_conf){
           .inp0_offset = in[0], .inp0_count = inputs[0].word_count, .inp0_stride = inputs[0].word_stride,
           .inp1_offset = in[1], .inp1_count = inputs[1].word_count, .inp1_stride = inputs[1].word_stride,
           .inp2_offset = in[2], .inp2_count = inputs[2].word_count, .inp2_stride = inputs[2].word_stride,
@@ -501,16 +509,19 @@ iree_hal_strela_command_buffer_dispatch(
           .out2_offset = out[2], .out2_count = outputs[2].word_count,
           .out3_offset = out[3], .out3_count = outputs[3].word_count,
         };
-        if (++batched == capacity) {
-          status = iree_hal_strela_job_run(dev, export->kernel, confs, batched);
-          batched = 0;
-        }
+      }
+      if (iree_status_is_ok(status)) {
+        // No waiting: this CGRA runs while the next one's confs are built.
+        // libstrela copies the confs, so the buffer is free again.
+        jobs[submitted] = strela_job_submit(cgras->devs[d], export->kernels[d], confs, batched);
+        ++submitted;
       }
     }
-  }
-  // The workgroups left over when the dispatch is not a whole number of jobs.
-  if (iree_status_is_ok(status) && batched > 0) {
-    status = iree_hal_strela_job_run(dev, export->kernel, confs, batched);
+    // Even after an error: nothing may still be running when the dispatch
+    // returns.
+    for (size_t d = 0; d < submitted; ++d) {
+      status = iree_status_join(status, iree_hal_strela_job_finish(cgras->devs[d], jobs[d]));
+    }
   }
   iree_allocator_free(command_buffer->host_allocator, confs);
 

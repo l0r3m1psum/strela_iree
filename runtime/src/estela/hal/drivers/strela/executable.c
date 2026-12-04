@@ -10,14 +10,15 @@ enum {
 
 typedef struct {
   iree_hal_strela_ExportDef_table_t def;
-  // The bitstream, loaded into the device's kernel memory.
-  strela_kernel kernel;
+  // The bitstream, loaded into the kernel memory of every CGRA, cgras.devs[i]
+  // having kernels[i].
+  strela_kernel kernels[IREE_HAL_STRELA_MAX_CGRAS];
 } iree_hal_strela_export_t;
 
 typedef struct {
   iree_hal_resource_t resource;
   iree_allocator_t host_allocator;
-  strela_dev *dev;
+  iree_hal_strela_cgras_t cgras;
 
   // A copy of the flatbuffer: the caller's data need not outlive creation, and
   // every def above points into it.
@@ -183,7 +184,7 @@ static void
 iree_hal_strela_executable_destroy(iree_hal_executable_t *base_executable);
 
 iree_status_t iree_hal_strela_executable_create(
-  strela_dev *dev,
+  iree_hal_strela_cgras_t cgras,
   const iree_hal_executable_params_t* executable_params,
   iree_allocator_t host_allocator,
   iree_hal_executable_t **out_executable
@@ -230,7 +231,7 @@ iree_status_t iree_hal_strela_executable_create(
       &iree_hal_strela_executable_vtable, &executable->resource
     );
     executable->host_allocator = host_allocator;
-    executable->dev = dev;
+    executable->cgras = cgras;
     executable->export_count = export_count;
     executable->flatbuffer_data = (uint8_t *)executable + flatbuffer_offset;
     memcpy(executable->flatbuffer_data, flatbuffer_data.data, flatbuffer_data.data_length);
@@ -238,7 +239,7 @@ iree_status_t iree_hal_strela_executable_create(
       iree_hal_strela_ExecutableDef_as_root(executable->flatbuffer_data)
     );
     for (iree_host_size_t i = 0; i < export_count; ++i) {
-      memset(&executable->exports[i].kernel, 0, sizeof executable->exports[i].kernel);
+      memset(executable->exports[i].kernels, 0, sizeof executable->exports[i].kernels);
       executable->exports[i].def = iree_hal_strela_ExportDef_vec_at(exports, i);
     }
   }
@@ -246,9 +247,11 @@ iree_status_t iree_hal_strela_executable_create(
   for (iree_host_size_t i = 0; iree_status_is_ok(status) && i < export_count; ++i) {
     iree_hal_strela_export_t *export = &executable->exports[i];
     flatbuffers_uint32_vec_t bitstream = iree_hal_strela_ExportDef_bitstream_get(export->def);
-    export->kernel = strela_kernel_alloc(dev);
-    strela_kernel_set(dev, export->kernel, bitstream);
-    status = iree_hal_strela_status_from_dev(dev, "loading a STRELA bitstream");
+    for (iree_host_size_t d = 0; iree_status_is_ok(status) && d < cgras.count; ++d) {
+      export->kernels[d] = strela_kernel_alloc(cgras.devs[d]);
+      strela_kernel_set(cgras.devs[d], export->kernels[d], bitstream);
+      status = iree_hal_strela_status_from_dev(cgras.devs[d], "loading a STRELA bitstream");
+    }
   }
 
   if (iree_status_is_ok(status)) {
@@ -266,12 +269,15 @@ iree_hal_strela_executable_destroy(iree_hal_executable_t *base_executable) {
   iree_hal_strela_executable_t *executable = iree_hal_strela_executable_cast(base_executable);
   iree_allocator_t host_allocator = executable->host_allocator;
 
-  for (iree_host_size_t i = 0; i < executable->export_count; ++i) {
-    if (executable->exports[i].kernel.valid) {
-      strela_kernel_free(executable->dev, executable->exports[i].kernel);
+  for (iree_host_size_t d = 0; d < executable->cgras.count; ++d) {
+    strela_dev *dev = executable->cgras.devs[d];
+    for (iree_host_size_t i = 0; i < executable->export_count; ++i) {
+      if (executable->exports[i].kernels[d].valid) {
+        strela_kernel_free(dev, executable->exports[i].kernels[d]);
+      }
     }
+    iree_status_ignore(iree_hal_strela_status_from_dev(dev, "freeing a STRELA kernel"));
   }
-  iree_status_ignore(iree_hal_strela_status_from_dev(executable->dev, "freeing a STRELA kernel"));
 
   iree_allocator_free(host_allocator, executable);
 }

@@ -42,7 +42,18 @@ iree_hal_strela_status_from_dev(strela_dev *dev, const char *what) {
 enum {
   // libstrela syncs whole cache lines, and the driver checks against this.
   IREE_HAL_STRELA_CACHE_LINE = 64,
+  // The bitstream on the board has two.
+  IREE_HAL_STRELA_MAX_CGRAS = 2,
 };
+
+// The CGRAs one HAL device runs its dispatches on. devs[0] owns the tensor
+// memory: every buffer is made, mapped and synced through it. The others are
+// libstrela shared devices on that same memory, so a conf means the same words
+// on all of them.
+typedef struct {
+  strela_dev *devs[IREE_HAL_STRELA_MAX_CGRAS];
+  iree_host_size_t count;
+} iree_hal_strela_cgras_t;
 
 #include "buffer.c"
 #include "allocator.c"

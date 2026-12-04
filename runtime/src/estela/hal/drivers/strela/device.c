@@ -8,7 +8,9 @@
 #include "iree/hal/utils/deferred_command_buffer.h"
 
 typedef struct iree_hal_strela_device_options_t {
-  int reserved;
+  // -1 runs on every CGRA, up to IREE_HAL_STRELA_MAX_CGRAS; otherwise only on
+  // this one, which then owns the tensor memory.
+  int cgra;
 } iree_hal_strela_device_options_t;
 
 static void
@@ -16,6 +18,7 @@ iree_hal_strela_device_options_initialize(
   iree_hal_strela_device_options_t *out_options
 ) {
   memset(out_options, 0, sizeof *out_options);
+  out_options->cgra = -1;
 }
 
 static iree_status_t
@@ -24,11 +27,46 @@ iree_hal_strela_device_options_verify(
 ) {
   iree_status_t status = iree_ok_status();
 
-  if (!is_all_zero(options, sizeof *options)) {
+  // libstrela aborts on a STRELA past its STRELA_DEVICE_MAX, 8, which is
+  // private to lib/strela.c.
+  if (options->cgra < -1 || options->cgra >= 8) {
     status = iree_make_status(IREE_STATUS_INVALID_ARGUMENT);
   }
 
   return status;
+}
+
+// Opens the CGRAs `options` names: all IREE_HAL_STRELA_MAX_CGRAS of them, or
+// the one it picks. Every one must open.
+static iree_status_t
+iree_hal_strela_cgras_open(
+  const iree_hal_strela_device_options_t *options,
+  iree_hal_strela_cgras_t *cgras
+) {
+  unsigned first = options->cgra == -1 ? 0 : (unsigned)options->cgra;
+  iree_host_size_t count = options->cgra == -1 ? IREE_HAL_STRELA_MAX_CGRAS : 1;
+
+  iree_status_t status = iree_ok_status();
+  for (iree_host_size_t d = 0; d < count && iree_status_is_ok(status); ++d) {
+    cgras->devs[d] = strela_dev_init(first + d, d == 0 ? NULL : cgras->devs[0]);
+    // Counted now, so that it is deinitialized also when it failed.
+    cgras->count = d + 1;
+    if (!strela_dev_ok(cgras->devs[d])) {
+      status = iree_make_status(
+        IREE_STATUS_UNAVAILABLE, "cannot open STRELA %u (libstrela error %d); is strela2.ko loaded?",
+        first + (unsigned)d, strela_dev_get_err(cgras->devs[d]).errnum
+      );
+    }
+  }
+  return status;
+}
+
+// The shared devices go first since they import their owner's memory.
+static void
+iree_hal_strela_cgras_close(iree_hal_strela_cgras_t *cgras) {
+  while (cgras->count > 0) {
+    strela_dev_deinit(cgras->devs[--cgras->count]);
+  }
 }
 
 typedef struct {
@@ -44,7 +82,7 @@ typedef struct {
   iree_hal_channel_provider_t *channel_provider;
   iree_hal_device_topology_info_t topology_info;
 
-  strela_dev *dev;
+  iree_hal_strela_cgras_t cgras;
   // Backs the deferred command buffers.
   iree_arena_block_pool_t block_pool;
 
@@ -100,21 +138,12 @@ iree_hal_strela_device_create(
   }
 
   if (iree_status_is_ok(status)) {
-    // TODO(Diego): in the future in identifier or options there will be a way
-    // to select which strela device to init (I guess)
-    device->dev = strela_dev_init(0);
-    if (!strela_dev_ok(device->dev)) {
-      status = iree_make_status(
-        IREE_STATUS_UNAVAILABLE,
-        "cannot open STRELA (libstrela error %d); is strela2.ko loaded?",
-        strela_dev_get_err(device->dev).errnum
-      );
-    }
+    status = iree_hal_strela_cgras_open(options, &device->cgras);
   }
 
   if (iree_status_is_ok(status)) {
     status = iree_hal_strela_allocator_create(
-      device->dev, host_allocator, &device->device_allocator
+      device->cgras.devs[0], host_allocator, &device->device_allocator
     );
   }
 
@@ -154,9 +183,7 @@ iree_hal_strela_device_destroy(iree_hal_device_t *base_device) {
   iree_hal_allocator_release(device->device_allocator);
   iree_hal_channel_provider_release(device->channel_provider);
   iree_async_proactor_pool_release(device->proactor_pool);
-  if (device->dev) {
-    strela_dev_deinit(device->dev);
-  }
+  iree_hal_strela_cgras_close(&device->cgras);
   iree_arena_block_pool_deinitialize(&device->block_pool);
 
   iree_allocator_free(host_allocator, device);
@@ -381,7 +408,7 @@ iree_hal_strela_device_create_executable_cache(
   (void)device;
 
   return iree_hal_strela_executable_cache_create(
-    device->dev, identifier, device_host_allocator, out_executable_cache
+    device->cgras, identifier, device_host_allocator, out_executable_cache
   );
 }
 
@@ -767,7 +794,7 @@ iree_hal_strela_device_queue_execute(
 
   if (iree_status_is_ok(status) && command_buffer) {
     status = iree_hal_strela_command_buffer_create(
-      device->dev,
+      device->cgras,
       iree_hal_device_allocator(base_device),
       IREE_HAL_COMMAND_BUFFER_MODE_ONE_SHOT | IREE_HAL_COMMAND_BUFFER_MODE_UNVALIDATED,
       iree_hal_command_buffer_allowed_categories(command_buffer),
