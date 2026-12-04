@@ -8,9 +8,9 @@ then
 	exit 1
 fi
 
-if [ "$1" != test -a "$1" != benchmark -a "$1" != trace ]
+if [ "$1" != test -a "$1" != benchmark -a "$1" != trace -a "$1" != perf ]
 then
-	echo "Usage: $0 [test|benchmark|trace]"
+	echo "Usage: $0 [test|benchmark|trace|perf]"
 	exit 2
 fi
 
@@ -207,5 +207,21 @@ then
 			s|\(0xc0[0-9a-f][0-9a-f]6440\) /\* [^*]* \*/|\1 /* STRELA_GEM_NEW */|;
 			s|\(0x40[0-9a-f][0-9a-f]6441\) /\* [^*]* \*/|\1 /* STRELA_GEM_SYNC */|;
 			s|\(0xc0[0-9a-f][0-9a-f]6442\) /\* [^*]* \*/|\1 /* STRELA_SUBMIT */|" /tmp/sc.log
+	EOF
+fi
+
+if [ "$1" = perf ]
+then
+	# -k mono: put perf's timestamps on the same clock as the ns field (CLOCK_MONOTONIC)
+	ssh "root@${BOARD_IP_ADDR}" <<-'EOF'
+		set -e
+		cd /root/models
+		export LD_LIBRARY_PATH=/root/models
+
+		perf record -q -a -k mono -e strela:strela_job_done -o /tmp/strela.data -- \
+			./iree-run-module --module=ad01_strela.vmfb --function=main \
+			--device=local-sync --device=strela --device_lead_allocator=1 \
+			--input=1x640xi8=@ad01_x.bin > /dev/null
+		perf script -i /tmp/strela.data
 	EOF
 fi
